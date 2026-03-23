@@ -4,21 +4,24 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from food_order.schemas import (
-    ClassicBurgerOptions,
-    ClassicBurgerOrder,
-    FriesOptions,
-    FriesOrder,
-    MilkshakeOptions,
-    MilkshakeOrder,
-    Order,
-    SodaOrder,
-    SpicyBurgerOptions,
-    SpicyBurgerOrder,
+    Menu,
     SubmitOrderFailure,
     SubmitOrderResult,
     SubmitOrderSuccess,
-    compute_item_price,
 )
+
+MENU = Menu()
+Order = MENU.order_type()
+
+ClassicBurgerOptions = MENU.options_model("classic_burger")
+ClassicBurgerOrder = MENU.order_model("classic_burger")
+FriesOptions = MENU.options_model("fries")
+FriesOrder = MENU.order_model("fries")
+MilkshakeOptions = MENU.options_model("milkshake")
+MilkshakeOrder = MENU.order_model("milkshake")
+SodaOrder = MENU.order_model("soda")
+SpicyBurgerOptions = MENU.options_model("spicy_burger")
+SpicyBurgerOrder = MENU.order_model("spicy_burger")
 
 
 class TestItemValidation:
@@ -74,19 +77,19 @@ class TestOrder:
 class TestPricing:
     def test_base_price(self):
         item = FriesOrder()
-        assert compute_item_price(item) == pytest.approx(3.50)
+        assert MENU.compute_item_price(item) == pytest.approx(3.50)
 
     def test_size_modifier(self):
         item = FriesOrder(options=FriesOptions(size="large"))
-        assert compute_item_price(item) == pytest.approx(5.00)
+        assert MENU.compute_item_price(item) == pytest.approx(5.00)
 
     def test_extras_price(self):
         item = ClassicBurgerOrder(extras=["cheese", "bacon"])
-        assert compute_item_price(item) == pytest.approx(11.00)
+        assert MENU.compute_item_price(item) == pytest.approx(11.00)
 
     def test_quantity_multiplied(self):
         item = SodaOrder(quantity=3)
-        assert compute_item_price(item) == pytest.approx(6.00)
+        assert MENU.compute_item_price(item) == pytest.approx(6.00)
 
     def test_order_total(self):
         order = Order(
@@ -99,6 +102,25 @@ class TestPricing:
             ],
         )
         assert order.total_price == pytest.approx(17.50)
+
+
+class TestMenuGeneration:
+    def test_menu_board_generated_from_yaml(self):
+        menu_board = MENU.menu_board()
+        assert "item_id: classic_burger" in menu_board
+        assert "[REQUIRED] flavor: vanilla/chocolate/strawberry/oreo" in menu_board
+
+    def test_menu_instances_generate_distinct_model_classes(self):
+        other_menu = Menu()
+        assert other_menu.order_model("fries") is not FriesOrder
+        other_order = other_menu.order_type()(
+            items=[
+                other_menu.order_model("fries")(
+                    options=other_menu.options_model("fries")(size="large")
+                )
+            ]
+        )
+        assert other_order.total_price == pytest.approx(5.00)
 
 
 _result_adapter: TypeAdapter[SubmitOrderResult] = TypeAdapter(SubmitOrderResult)
