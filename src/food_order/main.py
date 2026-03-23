@@ -1,9 +1,5 @@
-"""Interactive CLI entry point for the QuickBite food ordering agent."""
-
 import asyncio
 import sys
-
-from dotenv import load_dotenv
 
 from food_order.agent import FoodOrderAgent
 
@@ -29,7 +25,7 @@ async def main() -> None:
             break
 
         response = await agent.send(user_input)
-        print(f"\nAgent: {response['message']}\n")
+        print(f"\nAgent: {response.message}\n")
 
 
 if __name__ == "__main__":

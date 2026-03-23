@@ -8,40 +8,39 @@ ignored.
 
 import asyncio
 import re
-from typing import Any
 
 import pytest
 
 from food_order.agent import FoodOrderAgent
+from food_order.schemas import SubmitOrderFailure, SubmitOrderSuccess, ToolCallInfo
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 ORD_PATTERN = re.compile(r"ORD-\d+")
 
 
-def _find_submit_result(all_tool_calls: list[dict[str, Any]]) -> str:
-    """Return the result content string of the submit_order tool call.
-
-    submit_order returns a plain string (not JSON), so _parse_tool_result
-    wraps it as {"content": "<string>"}.  Raises AssertionError if no
-    submit_order call is found.
-    """
+def _find_submit_result(all_tool_calls: list[ToolCallInfo]) -> str:
+    """Return the submitted order id from the submit_order tool call."""
     for tc in all_tool_calls:
-        if tc["name"] == "submit_order":
-            return tc["result"].get("content", "")
+        if tc.name != "submit_order":
+            continue
+        if isinstance(tc.result, SubmitOrderSuccess):
+            return tc.result.order_id
+        if isinstance(tc.result, SubmitOrderFailure):
+            raise AssertionError(f"submit_order failed: {tc.result.error}")
     raise AssertionError(
         f"submit_order was never called. Tool calls seen: "
-        f"{[tc['name'] for tc in all_tool_calls]}"
+        f"{[tc.name for tc in all_tool_calls]}"
     )
 
 
-async def _run_conversation(turns: list[str]) -> list[dict[str, Any]]:
+async def _run_conversation(turns: list[str]) -> list[ToolCallInfo]:
     """Drive an agent through *turns*; return all tool calls from every turn."""
     agent = FoodOrderAgent()
-    all_tool_calls: list[dict[str, Any]] = []
+    all_tool_calls: list[ToolCallInfo] = []
     for user_msg in turns:
         resp = await agent.send(user_msg)
-        all_tool_calls.extend(resp["tool_calls"])
+        all_tool_calls.extend(resp.tool_calls)
     return all_tool_calls
 
 

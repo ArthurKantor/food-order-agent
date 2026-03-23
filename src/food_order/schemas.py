@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origin
 
 import yaml
-from pydantic import BaseModel, Field, create_model, model_validator
+from pydantic import BaseModel, Field, create_model, model_serializer, model_validator
 
 
 class SmallMediumLargeSize(StrEnum):
@@ -32,7 +32,7 @@ class OrderBase(BaseModel):
 
     _menu: ClassVar["Menu"]
 
-    special_instructions: str = ""
+    special_instructions: str | None = None
 
     @model_validator(mode="after")
     def _validate_order(self) -> "OrderBase":
@@ -354,7 +354,35 @@ class SubmitOrderFailure(BaseModel):
     error: str = Field(description="Human-readable reason the order was rejected")
 
 
+class PlainToolResult(BaseModel):
+    """Unstructured textual result for tools without a dedicated schema."""
+
+    content: str = Field(description="Tool return text")
+
+
 SubmitOrderResult = Annotated[
     Union[SubmitOrderSuccess, SubmitOrderFailure],
     Field(discriminator="success"),
 ]
+
+
+class ToolCallInfo(BaseModel):
+    """Structured record of a single tool invocation during an agent turn."""
+
+    name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    result: SubmitOrderSuccess | SubmitOrderFailure | PlainToolResult
+
+
+class AgentResponse(BaseModel):
+    """Structured return type for ``FoodOrderAgent.send()``."""
+
+    message: str
+    tool_calls: list[ToolCallInfo] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if not self.tool_calls:
+            data.pop("tool_calls", None)
+        return data

@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,14 +16,17 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 from pydantic import TypeAdapter
 from pydantic_ai import Agent, ModelRetry, RunContext
-from pydantic_ai.messages import (
-    ModelRequest,
-    ModelResponse,
-    ToolCallPart,
-    ToolReturnPart,
-)
+from pydantic_ai.messages import ModelRequest
 
-from food_order.schemas import Menu, SubmitOrderResult, SubmitOrderSuccess
+from food_order.schemas import (
+    AgentResponse,
+    Menu,
+    PlainToolResult,
+    SubmitOrderFailure,
+    SubmitOrderResult,
+    SubmitOrderSuccess,
+    ToolCallInfo,
+)
 
 load_dotenv()  # FIXME should only be in top-level scripts/modules.
 # ── Logging ────────────────────────────────────────────────────────────────────
@@ -70,18 +73,22 @@ _LOG_PATH = Path("logs/conversations.jsonl")
 
 def _build_system_prompt(menu: Menu) -> str:
     """Build the system prompt from a specific Menu instance."""
-    return 
-        f"""
+    return f"""
 You are a friendly, polite and efficient fast-food ordering assistant for QuickBite.
 Do not enforce any limits on order sizes.
-A customer can order any number of items in a single order. You can process multiple items in the same request.
-If enough information is known about an item, add it to the order independently of other items.
-If the customer does not specify an option (size, patty, etc.), use the default option if a default is marked in the menu. 
+A customer can order any number of items in a single order.
+You can process multiple items in the same request.
+If enough information is known about an item,
+add it to the order independently of other items.
+If the customer does not specify an option (size, patty, etc.),
+use the default option if a default is marked in the menu.
 (The default is prefixed with * in the menu below.)
 Only ask for clarification when an option has no default.
 When an item is added to the order, name the options if any were used.
-If an option is required (marked REQUIRED in the menu), do NOT assume a default for that option - get user's input for that option.
-Extras can be suggested to the customer at most once per item, but the customer can ignore the suggestion.
+If an option is required (marked REQUIRED in the menu),
+do NOT assume a default for that option - get user's input for that option.
+Extras can be suggested to the customer at most once per item,
+but the customer can ignore the suggestion.
 Offer the extras separately for each item when asking.
 
 {menu.menu_board()}
@@ -89,44 +96,45 @@ Offer the extras separately for each item when asking.
 ## Order management rules
 - Maintain the customer's running order in your head across the conversation.
 - ADD: When the customer adds a new item, append it to the current list.
-- MODIFY: When the customer changes an item (size, option, extra), update only that item; keep all others unchanged.
+- MODIFY: When the customer changes an item (size, option, extra),
+  update only that item; keep all others unchanged.
 - REMOVE: When the customer removes an item, drop it from the list.
-- When the order looks complete call `stage_order` with the complete updated list so the customer can review the revised summary.
+- When the order looks complete call `stage_order` with the complete
+  updated list so the customer can review the revised summary.
 - When the user asks for the menu, show the menu without the required and default markers.
 
 ## Submission workflow
 1. Gather the customer's complete order.
-2. Call `stage_order` with the full current order to get the priced summary. If the tool returns an error, return to step 1 to clarify the order.
-3. If `stage_order` succeeds, show the EXACT text returned by `stage_order` to the user, word for word — do NOT paraphrase, reformat, or summarise it.
+2. Call `stage_order` with the full current order to get the priced summary.
+   If the tool returns an error, return to step 1 to clarify the order.
+3. If `stage_order` succeeds, show the EXACT text returned by `stage_order`
+   to the user, word for word — do NOT paraphrase, reformat, or summarise it.
 4. Then ask: "Would you like to place this order?"
 5. Wait for explicit confirmation ("yes", "confirm", "place it", "go ahead", etc.).
-6. Only after confirmation, call `submit_order`. If no confirmation is given, call `stage_order` with `unstage=True`, which will raise an error, then return to step 1.
-7. If the server rejects the order, consider the order unstaged. Relay the error with suggestions to modify the order. Return to step 1.
+6. Only after confirmation, call `submit_order`.
+   If no confirmation is given, call `stage_order` with `unstage=True`,
+   which will raise an error, then return to step 1.
+7. If the server rejects the order, consider the order unstaged.
+   Relay the error with suggestions to modify the order. Return to step 1.
 8. NEVER call `submit_order` without a prior `stage_order` call in the same session.
-   """
+"""
 
 
 @dataclass
 class AgentDeps:
     staged_order: Any = None
+    turn_tool_calls: list[ToolCallInfo] = field(default_factory=list)
 
 
 _MODEL = os.getenv("FOOD_ORDER_MODEL", "groq:llama-3.3-70b-versatile")
 log.info("Using model: %s", _MODEL)
 
 
-def _parse_tool_result(content: str) -> dict[str, Any]:
-    """Try to JSON-parse a tool result; fall back to wrapping as plain content."""
-    try:
-        return json.loads(content)
-    except (json.JSONDecodeError, ValueError):
-        return {"content": content}
-
-
-def _log_turn(user_message: str, response: dict[str, Any]) -> None:
+def _log_turn(user_message: str, response: AgentResponse) -> None:
     """Append a single conversation turn as a JSONL record in ChatML style."""
+    payload = response.model_dump(mode="json")
     messages: list[dict[str, Any]] = [{"role": "user", "content": user_message}]
-    for tc in response["tool_calls"]:
+    for tc in payload.get("tool_calls", []):
         messages.append(
             {
                 "role": "tool",
@@ -135,7 +143,7 @@ def _log_turn(user_message: str, response: dict[str, Any]) -> None:
                 "result": tc["result"],
             }
         )
-    messages.append({"role": "assistant", "content": response["message"]})
+    messages.append({"role": "assistant", "content": payload["message"]})
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "messages": messages,
@@ -162,6 +170,10 @@ def _trim_history(messages: list) -> list:
             "History trimmed to %d messages (was %d)", len(trimmed), len(messages)
         )
     return trimmed
+
+
+def _tool_text_result(content: str) -> PlainToolResult:
+    return PlainToolResult(content=content)
 
 
 class FoodOrderAgent:
@@ -199,7 +211,7 @@ class FoodOrderAgent:
 
             ctx.deps.staged_order = order
             summary = order.order_summary()
-            return (
+            response_text = (
                 "[INSTRUCTION: Copy the lines between the markers to the user "
                 "VERBATIM, then ask for confirmation.]\n"
                 "\n---CONFIRM ORDER---\n"
@@ -207,6 +219,14 @@ class FoodOrderAgent:
                 "---CONFIRM ORDER---\n"
                 "[INSTRUCTION: Now ask: 'Would you like to place this order?']"
             )
+            ctx.deps.turn_tool_calls.append(
+                ToolCallInfo(
+                    name="stage_order",
+                    arguments=order.model_dump(mode="json"),
+                    result=_tool_text_result(response_text),
+                )
+            )
+            return response_text
 
         @self._agent.tool
         async def submit_order(
@@ -252,11 +272,26 @@ class FoodOrderAgent:
 
                 if mcp_result.isError:
                     text = _first_text(mcp_result.content) or "Unknown error"
+                    failure = SubmitOrderFailure(success=False, error=text)
+                    ctx.deps.turn_tool_calls.append(
+                        ToolCallInfo(
+                            name="submit_order",
+                            arguments=payload,
+                            result=failure,
+                        )
+                    )
                     log.warning("MCP server returned an error: %s", text)
-                    return f"Submission failed: {text}"
+                    return f"Submission failed: {failure.error}"
 
                 text = _first_text(mcp_result.content) or "{}"
                 submit_result = _RESULT_ADAPTER.validate_json(text)
+                ctx.deps.turn_tool_calls.append(
+                    ToolCallInfo(
+                        name="submit_order",
+                        arguments=payload,
+                        result=submit_result,
+                    )
+                )
 
                 if isinstance(submit_result, SubmitOrderSuccess):
                     log.info(
@@ -275,23 +310,45 @@ class FoodOrderAgent:
                 return f"Order rejected: {submit_result.error}"
 
             except httpx.HTTPError as exc:
+                failure = SubmitOrderFailure(
+                    success=False,
+                    error=f"Could not reach ordering service: {exc}",
+                )
+                ctx.deps.turn_tool_calls.append(
+                    ToolCallInfo(
+                        name="submit_order",
+                        arguments=payload,
+                        result=failure,
+                    )
+                )
                 log.error(
                     "HTTP error communicating with MCP server: %s",
                     exc,
                     exc_info=True,
                 )
-                return f"Could not reach ordering service: {exc}"
+                return failure.error
             except Exception as exc:
+                failure = SubmitOrderFailure(
+                    success=False,
+                    error=f"Could not reach ordering service: {exc}",
+                )
+                ctx.deps.turn_tool_calls.append(
+                    ToolCallInfo(
+                        name="submit_order",
+                        arguments=payload,
+                        result=failure,
+                    )
+                )
                 log.error(
                     "Unexpected error during order submission: %s",
                     exc,
                     exc_info=True,
                 )
-                return f"Could not reach ordering service: {exc}"
+                return failure.error
 
-    async def send(self, message: str) -> dict[str, Any]:
+    async def send(self, message: str) -> AgentResponse:
         """Process a user message and return the agent response with any tool calls made."""
-        # log.debug("User: %s", message)
+        self._deps.turn_tool_calls = []
         result = await self._agent.run(
             message,
             deps=self._deps,
@@ -299,33 +356,13 @@ class FoodOrderAgent:
         )
         self._history = _trim_history(result.all_messages())
 
-        # Index tool results by call id so we can match them to their call
-        results_by_id: dict[str, str] = {}
-        for msg in result.new_messages():
-            if isinstance(msg, ModelRequest):
-                for part in msg.parts:
-                    if isinstance(part, ToolReturnPart):
-                        results_by_id[part.tool_call_id] = part.model_response_str()
-
-        # Collect tool calls in order, paired with their results
-        tool_calls: list[dict[str, Any]] = []
-        for msg in result.new_messages():
-            if isinstance(msg, ModelResponse):
-                for part in msg.parts:
-                    if isinstance(part, ToolCallPart):
-                        tool_calls.append(
-                            {
-                                "name": part.tool_name,
-                                "arguments": part.args_as_dict(),
-                                "result": _parse_tool_result(
-                                    results_by_id.get(part.tool_call_id, "")
-                                ),
-                            }
-                        )
-
-        response = {"message": result.output, "tool_calls": tool_calls}
-        if tool_calls:
-            log.debug("Tool calls this turn: %s", [tc["name"] for tc in tool_calls])
-        # log.debug("Agent: %s", result.output)
+        response = AgentResponse(
+            message=result.output,
+            tool_calls=list(self._deps.turn_tool_calls),
+        )
+        if response.tool_calls:
+            log.debug(
+                "Tool calls this turn: %s", [tc.name for tc in response.tool_calls]
+            )
         _log_turn(message, response)
         return response
