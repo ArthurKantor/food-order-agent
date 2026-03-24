@@ -1,9 +1,11 @@
 """Food ordering agent using PydanticAI with MCP integration."""
 
+import asyncio
 import json
 import logging
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,12 +23,14 @@ from pydantic_ai.messages import ModelRequest
 from food_order.schemas import (
     AgentResponse,
     Menu,
+    PartialAgentResponse,
     PlainToolResult,
     SubmitOrderFailure,
     SubmitOrderResult,
     SubmitOrderSuccess,
     ToolCallInfo,
 )
+from food_order.speech import SpeechStreamer
 
 load_dotenv()  # FIXME should only be in top-level scripts/modules.
 # ── Logging ────────────────────────────────────────────────────────────────────
@@ -53,10 +57,9 @@ _handler.setFormatter(
     )
 )
 
+logging.basicConfig(level=logging.DEBUG, handlers=[_handler])
+
 log = logging.getLogger(__name__)
-log.addHandler(_handler)
-log.setLevel(logging.DEBUG)
-log.propagate = False
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -179,11 +182,17 @@ def _tool_text_result(content: str) -> PlainToolResult:
 class FoodOrderAgent:
     """Stateful food ordering agent. Maintains conversation history across send() calls."""
 
-    def __init__(self, menu_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        menu_path: Path | None = None,
+        speech_streamer_factory: Callable[[], SpeechStreamer] | None = None,
+    ) -> None:
         self.menu = Menu(menu_path)
         self._order_type = self.menu.order_type()
         self._deps = AgentDeps()
         self._history: list = []
+        self._streaming_tasks: set[asyncio.Task[None]] = set()
+        self._speech_streamer_factory = speech_streamer_factory or SpeechStreamer
         self._agent: Agent[AgentDeps, str] = Agent(
             model=_MODEL,
             deps_type=AgentDeps,
@@ -216,7 +225,6 @@ class FoodOrderAgent:
                 "VERBATIM, then ask for confirmation.]\n"
                 "\n---CONFIRM ORDER---\n"
                 f"{summary}\n"
-                "---CONFIRM ORDER---\n"
                 "[INSTRUCTION: Now ask: 'Would you like to place this order?']"
             )
             ctx.deps.turn_tool_calls.append(
@@ -346,18 +354,37 @@ class FoodOrderAgent:
                 )
                 return failure.error
 
-    async def send(self, message: str) -> AgentResponse:
-        """Process a user message and return the agent response with any tool calls made."""
+    async def _run_turn(
+        self,
+        message: str,
+        partial_out: "asyncio.Queue[PartialAgentResponse | None]",
+    ) -> None:
+        """Process a single completed user message, streaming all output to *partial_out*.
+
+        Emits zero or more ``PartialAgentResponse`` text deltas as they arrive,
+        then places a final ``AgentResponse`` (a ``PartialAgentResponse`` subclass
+        carrying the complete text and tool calls) on the queue.  Returns ``None``.
+        """
         self._deps.turn_tool_calls = []
-        result = await self._agent.run(
+
+        prev_len = 0
+        full_text = ""
+        async with self._agent.run_stream(
             message,
             deps=self._deps,
             message_history=self._history,
-        )
-        self._history = _trim_history(result.all_messages())
+        ) as stream:
+            async for text in stream.stream_text(delta=False):
+                delta = text[prev_len:]
+                prev_len = len(text)
+                if delta:
+                    await partial_out.put(PartialAgentResponse(message=delta))
+                    # log.debug("Partial LLM response: %s", delta)
+                full_text = text  # delta=False yields cumulative text; last value is the full output
+        self._history = _trim_history(stream.all_messages())
 
         response = AgentResponse(
-            message=result.output,
+            message=full_text,
             tool_calls=list(self._deps.turn_tool_calls),
         )
         if response.tool_calls:
@@ -365,4 +392,142 @@ class FoodOrderAgent:
                 "Tool calls this turn: %s", [tc.name for tc in response.tool_calls]
             )
         _log_turn(message, response)
-        return response
+        await partial_out.put(response)
+
+    def send_streaming(
+        self, text_queue: asyncio.Queue[str | None]
+    ) -> "asyncio.Queue[PartialAgentResponse | None]":
+        """Stream text chunks in, emitting partial and final responses per message.
+
+        As the LLM generates tokens, ``PartialAgentResponse`` items (text deltas)
+        are placed on the returned queue immediately.  When a full message is
+        complete, the corresponding ``AgentResponse`` (a ``PartialAgentResponse``
+        subclass carrying tool calls) is placed on the queue.  A final ``None``
+        sentinel signals that all input has been processed.
+
+        Input chunking rules:
+        - newline ``\\n`` in the input signals the end of one user message
+        - ``None`` on *text_queue* ends the stream (last buffered text is flushed)
+        """
+
+        response_queue: asyncio.Queue[PartialAgentResponse | None] = asyncio.Queue()
+
+        async def _consume_stream() -> None:
+            buffer = ""
+            try:
+                while True:
+                    chunk = await text_queue.get()
+                    try:
+                        if chunk is None:
+                            final_message = buffer.strip()
+                            if final_message:
+                                await self._run_turn(final_message, response_queue)
+                            await response_queue.put(None)
+                            return
+
+                        buffer += chunk
+                        while "\n" in buffer:
+                            message, buffer = buffer.split("\n", 1)
+                            message = message.strip()
+                            if not message:
+                                continue
+                            await self._run_turn(message, response_queue)
+                    finally:
+                        text_queue.task_done()
+            except Exception:
+                log.exception("send_streaming failed")
+                await response_queue.put(None)
+
+        task = asyncio.create_task(_consume_stream())
+        self._streaming_tasks.add(task)
+        task.add_done_callback(self._streaming_tasks.discard)
+        return response_queue
+
+    async def _send(self, message: str) -> AgentResponse:
+        """Process a user message and return the agent response with any tool calls made."""
+        q: asyncio.Queue[PartialAgentResponse | None] = asyncio.Queue()
+        await self._run_turn(message, q)
+        while True:
+            item = await q.get()
+            if isinstance(item, AgentResponse):
+                return item
+
+    def send(self, message: str) -> AgentResponse:
+        """Synchronous wrapper around ``_send``."""
+        return asyncio.run(self._send(message))
+
+    async def text_loop(self) -> None:
+        """Interactive CLI loop: read user input, send to agent, print response."""
+        print("🍔  QuickBite Ordering Agent")
+        print("Type your order below, or 'quit' to exit.\n")
+
+        while True:
+            try:
+                user_input = (await asyncio.to_thread(input, "User: ")).strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nGoodbye!")
+                sys.exit(0)
+
+            if not user_input:
+                continue
+
+            if user_input.lower() in {"quit", "exit", "q"}:
+                print("Goodbye!")
+                break
+
+            response = await self._send(user_input)
+            print(f"\nAgent: {response.message}\n")
+
+    async def speech_loop(self) -> None:
+        """Interactive CLI loop with spoken responses via ``SpeechStreamer``.
+
+        ``send_streaming`` is used so that ``PartialAgentResponse`` text deltas
+        flow into the TTS engine as they arrive, and the audio consumer plays
+        them concurrently.  The ``AgentResponse`` (with full text and tool
+        calls) is emitted after each turn and used to print the final reply.
+        """
+
+        print("🍔  QuickBite Ordering Agent (speech mode)")
+        print("Type your order below, or 'quit' to exit.\n")
+
+        consumer_task = None
+        while True:
+            try:
+                user_input = (await asyncio.to_thread(input, "User: ")).strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nGoodbye!")
+                break
+
+            if not user_input:
+                continue
+
+            if user_input.lower() in {"quit", "exit", "q"}:
+                print("Goodbye!")
+                break
+
+            if consumer_task is not None:
+                consumer_task.cancel()
+
+            text_in: asyncio.Queue[str | None] = asyncio.Queue()
+            await text_in.put(user_input)
+            await text_in.put(None)
+
+            response_out = self.send_streaming(text_in)
+            streamer = self._speech_streamer_factory()
+            consumer_task = asyncio.create_task(streamer.audio_consumer())
+
+            full_response: AgentResponse | None = None
+            while True:
+                item = await response_out.get()
+                response_out.task_done()
+                if item is None:
+                    break
+                if isinstance(item, AgentResponse):
+                    full_response = item
+                    await streamer.text_queue.put(None)  # signal end of TTS turn
+                else:
+                    await streamer.text_queue.put(item.message)
+                    # log.debugo(f"TTS in: {item.message}")
+
+            if full_response:
+                print(f"\nAgent: {full_response.message}\n")

@@ -9,6 +9,9 @@
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/src/food_order/main.py",
+            "args": [
+                "--speech"
+            ],
             "console": "integratedTerminal"
         }
     ]

@@ -374,10 +374,19 @@ class ToolCallInfo(BaseModel):
     result: SubmitOrderSuccess | SubmitOrderFailure | PlainToolResult
 
 
-class AgentResponse(BaseModel):
-    """Structured return type for ``FoodOrderAgent.send()``."""
+class PartialAgentResponse(BaseModel):
+    """A partial text chunk emitted while the agent response is still streaming.
+
+    Unlike ``AgentResponse``, this carries only the incremental text delta —
+    tool call information is not yet available mid-stream.
+    """
 
     message: str
+
+
+class AgentResponse(PartialAgentResponse):
+    """Structured return type for ``FoodOrderAgent.send()``."""
+
     tool_calls: list[ToolCallInfo] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")

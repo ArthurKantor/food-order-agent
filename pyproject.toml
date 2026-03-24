@@ -8,6 +8,10 @@ dependencies = [
     "python-dotenv>=1.0",
     "pip-system-certs",
     "pyyaml>=6.0",
+    "sounddevice",
+    "soundfile",    
+    "google-cloud-texttospeech",
+    "google-auth",
 ]
 
 [project.optional-dependencies]

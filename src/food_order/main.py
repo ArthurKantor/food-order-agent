@@ -1,31 +1,44 @@
+import argparse
 import asyncio
-import sys
+import logging
 
 from food_order.agent import FoodOrderAgent
 
 
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="QuickBite food ordering agent.")
+    parser.add_argument(
+        "--speech", action="store_true", help="Speak responses aloud via TTS."
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        nargs="?",
+        const="DEBUG",
+        metavar="LEVEL",
+        help="Enable logging. LEVEL is a name (DEBUG, INFO, WARNING) or integer (default: DEBUG).",
+    )
+    return parser.parse_args()
+
+
 async def main() -> None:
+    args = _parse_args()
+
+    if args.verbose is not None:
+        try:
+            level = int(args.verbose)
+        except ValueError:
+            level = getattr(logging, args.verbose.upper(), logging.DEBUG)
+        logging.root.setLevel(level)
+    else:
+        logging.disable(logging.CRITICAL)
+
     agent = FoodOrderAgent()
 
-    print("🍔  QuickBite Ordering Agent")
-    print("Type your order below, or 'quit' to exit.\n")
-
-    while True:
-        try:
-            user_input = (await asyncio.to_thread(input, "User: ")).strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nGoodbye!")
-            sys.exit(0)
-
-        if not user_input:
-            continue
-
-        if user_input.lower() in {"quit", "exit", "q"}:
-            print("Goodbye!")
-            break
-
-        response = await agent.send(user_input)
-        print(f"\nAgent: {response.message}\n")
+    if args.speech:
+        await agent.speech_loop()
+    else:
+        await agent.text_loop()
 
 
 if __name__ == "__main__":
