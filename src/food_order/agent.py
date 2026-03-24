@@ -188,6 +188,7 @@ class FoodOrderAgent:
         speech_streamer_factory: Callable[[], SpeechStreamer] | None = None,
     ) -> None:
         self.menu = Menu(menu_path)
+        self._intro = "Welcome to QuickBite.  My name is Pat.  I will be your order taker today.  How can I help you?"
         self._order_type = self.menu.order_type()
         self._deps = AgentDeps()
         self._history: list = []
@@ -487,10 +488,12 @@ class FoodOrderAgent:
         calls) is emitted after each turn and used to print the final reply.
         """
 
-        print("🍔  QuickBite Ordering Agent (speech mode)")
-        print("Type your order below, or 'quit' to exit.\n")
+        print("🍔  " + self._intro)
+        streamer = self._speech_streamer_factory()
+        await streamer.text_queue.put(self._intro)
+        await streamer.text_queue.put(None)
+        consumer_task = asyncio.create_task(streamer.audio_consumer())
 
-        consumer_task = None
         while True:
             try:
                 user_input = (await asyncio.to_thread(input, "User: ")).strip()
@@ -505,8 +508,8 @@ class FoodOrderAgent:
                 print("Goodbye!")
                 break
 
-            if consumer_task is not None:
-                consumer_task.cancel()
+            streamer.shutdown()
+            consumer_task.cancel()
 
             text_in: asyncio.Queue[str | None] = asyncio.Queue()
             await text_in.put(user_input)

@@ -32,7 +32,7 @@ class OrderBase(BaseModel):
 
     _menu: ClassVar["Menu"]
 
-    special_instructions: str | None = None
+    special_instructions: str = ''
 
     @model_validator(mode="after")
     def _validate_order(self) -> "OrderBase":

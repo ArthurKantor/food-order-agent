@@ -128,6 +128,10 @@ def test_speech_loop_uses_speech_streamer(monkeypatch):
                     break
                 self.spoken.append(text)
 
+        def shutdown(self) -> None:
+            self.text_queue.shutdown(True)
+            self.text_queue = asyncio.Queue()
+
     streamer = FakeSpeechStreamer()
     inputs = iter(["hello", "quit"])
 
@@ -158,13 +162,24 @@ def test_speech_loop_uses_speech_streamer(monkeypatch):
     monkeypatch.setattr(agent, "send_streaming", fake_send_streaming)
 
     asyncio.run(agent.speech_loop())
-
-    assert streamer.spoken == ["Echo: hello"]
-
-    asyncio.run(agent.speech_loop())
-
-    assert streamer.spoken == ["Echo: hello"]
+    assert streamer.spoken == [
+        "Welcome to QuickBite.  My name is Pat.  I will be your order taker today.  How can I help you?",
+        "Echo: hello",
+    ]
 
     asyncio.run(agent.speech_loop())
 
-    assert streamer.spoken == ["Echo: hello"]
+    assert streamer.spoken == [
+        "Welcome to QuickBite.  My name is Pat.  I will be your order taker today.  How can I help you?",
+        "Echo: hello",
+        "Welcome to QuickBite.  My name is Pat.  I will be your order taker today.  How can I help you?",
+    ]
+
+    asyncio.run(agent.speech_loop())
+
+    assert streamer.spoken == [
+        "Welcome to QuickBite.  My name is Pat.  I will be your order taker today.  How can I help you?",
+        "Echo: hello",
+        "Welcome to QuickBite.  My name is Pat.  I will be your order taker today.  How can I help you?",
+        "Welcome to QuickBite.  My name is Pat.  I will be your order taker today.  How can I help you?",
+    ]
