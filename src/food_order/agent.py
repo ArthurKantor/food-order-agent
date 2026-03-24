@@ -112,7 +112,7 @@ Offer the extras separately for each item when asking.
    If the tool returns an error, return to step 1 to clarify the order.
 3. If `stage_order` succeeds, show the EXACT text returned by `stage_order`
    to the user, word for word — do NOT paraphrase, reformat, or summarise it.
-4. Then ask: "Would you like to place this order?"
+4. Then ask: "Would you like to place this order?"  Do not ask any other questions or make other statements.
 5. Wait for explicit confirmation ("yes", "confirm", "place it", "go ahead", etc.).
 6. Only after confirmation, call `submit_order`.
    If no confirmation is given, call `stage_order` with `unstage=True`,
@@ -222,7 +222,7 @@ class FoodOrderAgent:
             ctx.deps.staged_order = order
             summary = order.order_summary()
             response_text = (
-                "[INSTRUCTION: Copy the lines between the markers to the user "
+                "[INSTRUCTION: Copy the lines after the ---CONFIRM ORDER--- marker to the user "
                 "VERBATIM, then ask for confirmation.]\n"
                 "\n---CONFIRM ORDER---\n"
                 f"{summary}\n"
