@@ -4,6 +4,8 @@ A conversational fast-food ordering assistant built with [PydanticAI](https://do
 
 Two interaction modes are supported: a plain **text CLI** and a low-latency **speech mode** that speaks the agent's replies in real time using Google Cloud Text-to-Speech.
 
+It was mostly vibe coded.
+
 ---
 
 ## Setup
@@ -179,10 +181,6 @@ The TTS is interruptable - if the user enters a new prompt, the TTS and playback
 | `numpy` | PCM byte-to-int16 conversion in the audio callback |
 
 The `GOOGLE_APPLICATION_CREDENTIALS` environment variable must point to a GCP service-account key file that has the **Cloud Text-to-Speech API** enabled.
-
-### MCP integration
-
-The `submit_order` tool connects to the MCP server at runtime using `streamable_http_client` from the `mcp` package. The `X-Applicant-Email` header is set from the `APPLICANT_EMAIL` env var (defaults to `""`). The response is validated with a `TypeAdapter[SubmitOrderResult]` discriminated union before being returned to the LLM.
 
 ### Latency
 Most of the latency is from the LLM.  The text starts coming about 2 seconds after the prompt is sent.  The server-timing suggests that it's not network, but really server processing time.  The TTS API is reasonably fast, about 200ms.
